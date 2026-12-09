@@ -9,6 +9,7 @@
   "files": [
     "dist/**/*",
     "desktop/main.cjs",
+    "desktop/display-picker.cjs",
     "desktop/preload.cjs",
     "build-assets/icon.ico",
     "package.json",

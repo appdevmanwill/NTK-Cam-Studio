@@ -1,5 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const { createDisplayHandler } = require('./display-picker.cjs');
 const {
   app,
   BrowserWindow,
@@ -52,20 +53,7 @@ function configureMediaPermissions() {
   });
 
   defaultSession.setDisplayMediaRequestHandler(
-    async (_request, callback) => {
-      try {
-        const sources = await desktopCapturer.getSources({
-          types: ['screen', 'window'],
-        });
-        if (sources.length > 0) {
-          callback({ video: sources[0], audio: 'loopback' });
-        } else {
-          callback({});
-        }
-      } catch {
-        callback({});
-      }
-    },
+    createDisplayHandler({ getWindow: () => mainWindow, desktopCapturer, Menu, platform: process.platform }),
     { useSystemPicker: true }
   );
 }
