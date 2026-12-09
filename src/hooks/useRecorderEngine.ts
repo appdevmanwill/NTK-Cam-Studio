@@ -91,9 +91,10 @@ export function useRecorderEngine({
       capturedStreamRef.current.getTracks().forEach((t) => t.stop());
       capturedStreamRef.current = null;
     }
-    if (mixedAudioCtxRef.current && mixedAudioCtxRef.current.state !== 'closed') {
-      void mixedAudioCtxRef.current.close();
-      mixedAudioCtxRef.current = null;
+    const mixContext = mixedAudioCtxRef.current;
+    mixedAudioCtxRef.current = null;
+    if (mixContext && mixContext.state !== 'closed') {
+      void mixContext.close().catch(() => {});
     }
   };
 
@@ -125,6 +126,7 @@ export function useRecorderEngine({
     try {
       const canvasStream = canvas.captureStream(30);
       const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+      capturedStreamRef.current = canvasStream;
 
       // Mix microphone + optional screen audio cleanly via Web Audio API
       const micAudioTracks = curMicStream?.getAudioTracks().filter((t) => t.readyState === 'live') ?? [];
@@ -137,6 +139,7 @@ export function useRecorderEngine({
             window.AudioContext ||
             (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
           const audioCtx = new AudioContextCtor();
+          mixedAudioCtxRef.current = audioCtx;
           if (audioCtx.state === 'suspended') {
             void audioCtx.resume().catch(() => {});
           }
@@ -151,12 +154,23 @@ export function useRecorderEngine({
             sysSource.connect(destination);
           }
 
-          mixedAudioCtxRef.current = audioCtx;
-          destination.stream.getAudioTracks().forEach((track) => tracks.push(track));
+          destination.stream.getAudioTracks().forEach((track) => {
+            tracks.push(track);
+            canvasStream.addTrack(track);
+          });
         } catch {
-          // Fallback: attach raw mic track directly if AudioContext mixing fails
-          if (micAudioTracks[0]) {
-            tracks.push(micAudioTracks[0].clone());
+          // Keep the only requested audio source if mixing cannot start.
+          const fallback = micAudioTracks[0] ?? screenAudioTracks[0];
+          if (fallback) {
+            const clone = fallback.clone();
+            tracks.push(clone);
+            canvasStream.addTrack(clone);
+          }
+          const mixContext = mixedAudioCtxRef.current;
+          mixedAudioCtxRef.current = null;
+          if (mixContext && mixContext.state !== 'closed') void mixContext.close().catch(() => {});
+          if (micAudioTracks.length && screenAudioTracks.length) {
+            handleError('Could not mix the microphone and computer audio. This recording will keep the microphone only.');
           }
         }
       }
@@ -181,14 +195,16 @@ export function useRecorderEngine({
 
       const recorder = new MediaRecorder(combinedStream, options);
       chunksRef.current = [];
+      let encoderFailed = false;
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
+        if (!encoderFailed && recorderRef.current === recorder && ev.data && ev.data.size > 0) {
           chunksRef.current.push(ev.data);
         }
       };
 
       recorder.onstop = () => {
+        if (encoderFailed || recorderRef.current !== recorder) return;
         cleanupTimers();
         cleanupRecordingResources();
         recorderRef.current = null;
@@ -207,13 +223,17 @@ export function useRecorderEngine({
             ? 'mkv'
             : 'webm';
         const blob = new Blob(chunksRef.current, { type: mimeType });
+        chunksRef.current = [];
+        setStatus('idle');
+        setElapsedSec(0);
+        if (blob.size === 0) {
+          handleError('Nothing was recorded. Check your sources and try a slightly longer recording.');
+          return;
+        }
         const url = URL.createObjectURL(blob);
 
         const width = canvas.width;
         const height = canvas.height;
-
-        setStatus('idle');
-        setElapsedSec(0);
 
         handleComplete({
           blob,
@@ -230,11 +250,15 @@ export function useRecorderEngine({
       };
 
       recorder.onerror = () => {
+        if (recorderRef.current !== recorder) return;
+        encoderFailed = true;
+        chunksRef.current = [];
         cleanupTimers();
         cleanupRecordingResources();
         recorderRef.current = null;
         stoppingRef.current = false;
         if (unmountedRef.current) return;
+        setElapsedSec(0);
         setStatus('idle');
         handleError('Recording stopped unexpectedly due to an encoder error.');
       };
@@ -268,6 +292,8 @@ export function useRecorderEngine({
       cleanupRecordingResources();
       stoppingRef.current = false;
       setStatus('idle');
+      recorderRef.current = null;
+      chunksRef.current = [];
       const message = err instanceof Error ? err.message : 'Unable to start MediaRecorder.';
       handleError(`Could not start recording: ${message}`);
     }
