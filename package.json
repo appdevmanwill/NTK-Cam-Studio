@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "node -e \"const fs=require('fs'); ['dist','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/*.test.ts",
+    "test": "node --test desktop/display-picker.test.cjs && node --import tsx --test src/utils/*.test.ts",
     "icons": "node scripts/generate-icons.mjs",
     "build:win": "node scripts/build-windows.mjs",
     "build:android": "node scripts/build-android.mjs",
