@@ -8,7 +8,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
-const HOST = '0.0.0.0';
+const HOST = process.env.CAM_STUDIO_BIND || '0.0.0.0';
 const WS_PATH = '/ws/classroom';
 const PROTOCOL_VERSION = 1;
 
@@ -907,7 +907,9 @@ async function startServer(): Promise<void> {
   });
 
   server.listen(PORT, HOST, () => {
-    console.log(`NTK Cam Studio server listening on http://${HOST}:${PORT}`);
+    const bound = server.address();
+    const actualPort = typeof bound === 'object' && bound ? bound.port : PORT;
+    console.log(`NTK Cam Studio server listening on http://${HOST}:${actualPort}`);
   });
 }
 

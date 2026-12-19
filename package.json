@@ -14,7 +14,11 @@
     "test": "tsx --test src/utils/*.test.ts",
     "icons": "node scripts/generate-icons.mjs",
     "build:desktop-native": "cargo build --release --manifest-path native/desktop-rust/Cargo.toml",
-    "build:android-native": "gradle -p android assembleDebug"
+    "build:android-native": "gradle -p android assembleDebug",
+    "test:desktop": "node --test desktop/*.test.cjs",
+    "build:win": "npm run build && node desktop/node_modules/electron-builder/cli.js --config desktop/electron-builder.json --win",
+    "start:desktop": "node desktop/node_modules/electron/cli.js .",
+    "test:classroom": "node scripts/smoke-classroom.mjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -52,5 +56,6 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
-  }
+  },
+  "main": "desktop/main.cjs"
 }

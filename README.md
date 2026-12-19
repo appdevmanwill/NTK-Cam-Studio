@@ -1,3 +1,5 @@
+> **Combined edition (local review):** See [Cam Studio integration and acceptance](CAM-STUDIO-INTEGRATION.md). The web classroom and Electron Windows compatibility are distinct; the native Rust/Kotlin recording work remains in progress.
+
 <div align="center">
   <img src="./build-assets/icon.svg" alt="NTK Cam Studio Icon" width="96" height="96" />
   <h1>NTK Cam Studio</h1>

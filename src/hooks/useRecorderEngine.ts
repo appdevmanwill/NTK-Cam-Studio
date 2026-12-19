@@ -26,6 +26,8 @@ import {
   DEFAULT_AUDIO_MIXER,
 } from '../utils/audioMixer';
 
+import { createRecordingBuffer, selectUnmutedAudioFallback } from '../utils/recordingLifecycle';
+
 interface UseRecorderEngineOptions {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   aspectRatio: AspectRatio;
@@ -74,7 +76,6 @@ export function useRecorderEngine({
     useState<boolean>(false);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
   const mixedAudioCtxRef = useRef<AudioContext | null>(null);
   const normalizerTimerRef = useRef<number | null>(null);
   const normalizerGainNodeRef = useRef<GainNode | null>(null);
@@ -195,7 +196,14 @@ export function useRecorderEngine({
     }
   };
 
-  const cleanupRecordingResources = () => {
+  const cleanupAudioResources = () => {
+    if (normalizerTimerRef.current !== null) {
+      window.clearInterval(normalizerTimerRef.current);
+      normalizerTimerRef.current = null;
+    }
+    const context = mixedAudioCtxRef.current;
+    mixedAudioCtxRef.current = null;
+    if (context && context.state !== 'closed') void context.close().catch(() => {});
     bgmStopFnsRef.current.forEach((fn) => {
       try {
         fn();
@@ -222,14 +230,14 @@ export function useRecorderEngine({
       setNormalizationGainDb(0);
       setNormalizationClippingPrevented(false);
     }
+  };
+
+  const cleanupRecordingResources = () => {
     if (capturedStreamRef.current) {
       capturedStreamRef.current.getTracks().forEach((t) => t.stop());
       capturedStreamRef.current = null;
     }
-    if (mixedAudioCtxRef.current && mixedAudioCtxRef.current.state !== 'closed') {
-      void mixedAudioCtxRef.current.close();
-      mixedAudioCtxRef.current = null;
-    }
+    cleanupAudioResources();
   };
 
   const beginMediaRecorder = useCallback(() => {
@@ -259,7 +267,8 @@ export function useRecorderEngine({
 
     try {
       const canvasStream = canvas.captureStream(30);
-      const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+      capturedStreamRef.current = canvasStream;
+      if (!canvasStream.getVideoTracks().length) throw new Error('The preview did not provide a video track.');
 
       // Mix microphone + optional screen audio + background music cleanly via Web Audio API
       const micAudioTracks = curMicStream?.getAudioTracks().filter((t) => t.readyState === 'live') ?? [];
@@ -276,6 +285,7 @@ export function useRecorderEngine({
             window.AudioContext ||
             (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
           const audioCtx = new AudioContextCtor();
+          mixedAudioCtxRef.current = audioCtx;
           if (audioCtx.state === 'suspended') {
             void audioCtx.resume().catch(() => {});
           }
@@ -493,20 +503,28 @@ export function useRecorderEngine({
             screenUserGainNodeRef.current = screenGain;
           }
 
-          mixedAudioCtxRef.current = audioCtx;
-          destination.stream.getAudioTracks().forEach((track) => tracks.push(track));
+          for (const track of destination.stream.getAudioTracks()) canvasStream.addTrack(track);
         } catch {
-          // Fallback: attach raw mic track directly if AudioContext mixing fails
-          if (micAudioTracks[0]) {
-            tracks.push(micAudioTracks[0].clone());
+          for (const track of canvasStream.getAudioTracks()) {
+            canvasStream.removeTrack(track);
+            track.stop();
+          }
+          cleanupAudioResources();
+          const mixer = latestOptsRef.current.audioMixer;
+          const fallback = selectUnmutedAudioFallback(
+            mixer.micMuted || mixer.micVolume <= 0 ? undefined : micAudioTracks[0],
+            mixer.screenAudioMuted || mixer.screenAudioVolume <= 0 ? undefined : screenAudioTracks[0],
+          );
+          if (fallback) {
+            canvasStream.addTrack(fallback.track.clone());
+            handleError(`The audio mixer could not start. This take will keep only the unprocessed ${fallback.source}.`);
+          } else if (hasBgm) {
+            handleError('The audio mixer could not start. Background music will not be recorded.');
           }
         }
       }
 
-      const combinedStream = new MediaStream(tracks);
-      capturedStreamRef.current = combinedStream;
-
-      const hasAudio = tracks.some((t) => t.kind === 'audio');
+      const hasAudio = canvasStream.getAudioTracks().length > 0;
       const selected = selectBestVideoMimeType(
         (mime) => MediaRecorder.isTypeSupported(mime),
         'mp4',
@@ -521,23 +539,21 @@ export function useRecorderEngine({
         options.mimeType = selected.mimeType;
       }
 
-      const recorder = new MediaRecorder(combinedStream, options);
-      chunksRef.current = [];
-
+      const recorder = new MediaRecorder(canvasStream, options);
+      const buffer = createRecordingBuffer();
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          chunksRef.current.push(ev.data);
-        }
+        if (recorderRef.current === recorder) buffer.add(ev.data);
       };
 
       recorder.onstop = () => {
+        if (recorderRef.current !== recorder) return;
         cleanupTimers();
         cleanupRecordingResources();
         recorderRef.current = null;
         stoppingRef.current = false;
 
         if (unmountedRef.current) {
-          chunksRef.current = [];
+          buffer.discard();
           return;
         }
 
@@ -548,7 +564,13 @@ export function useRecorderEngine({
           : mimeType.includes('matroska')
             ? 'mkv'
             : 'webm';
-        const blob = new Blob(chunksRef.current, { type: mimeType });
+        const blob = buffer.finish(mimeType);
+        if (!blob) {
+          setStatus('idle');
+          setElapsedSec(0);
+          handleError('Nothing was recorded. Check your sources and try a slightly longer take.');
+          return;
+        }
         const url = URL.createObjectURL(blob);
 
         const width = canvas.width;
@@ -574,12 +596,15 @@ export function useRecorderEngine({
       };
 
       recorder.onerror = () => {
+        if (recorderRef.current !== recorder) return;
+        buffer.discard();
         cleanupTimers();
         cleanupRecordingResources();
         recorderRef.current = null;
         stoppingRef.current = false;
         if (unmountedRef.current) return;
         setStatus('idle');
+        setElapsedSec(0);
         handleError('Recording stopped unexpectedly due to an encoder error.');
       };
 
@@ -608,17 +633,19 @@ export function useRecorderEngine({
         setElapsedSec(nowMs / 1000);
       }, 100);
     } catch (err) {
+      recorderRef.current = null;
       cleanupTimers();
       cleanupRecordingResources();
       stoppingRef.current = false;
       setStatus('idle');
+      setElapsedSec(0);
       const message = err instanceof Error ? err.message : 'Unable to start MediaRecorder.';
       handleError(`Could not start recording: ${message}`);
     }
   }, [canvasRef]);
 
   const startRecording = useCallback(() => {
-    if (status !== 'idle') return;
+    if (status !== 'idle' || countdownTimerRef.current !== null || recorderRef.current) return;
     setStatus('countdown');
     setCountdown(3);
 
@@ -702,6 +729,7 @@ export function useRecorderEngine({
   }, [status]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
       cleanupTimers();

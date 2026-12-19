@@ -234,6 +234,9 @@ export function buildClassroomWsUrl(locationLike: {
   protocol: string;
   host: string;
 }): string {
+  if (!['http:', 'https:'].includes(locationLike.protocol) || !locationLike.host) {
+    throw new Error('Online Classroom needs the web edition running on its classroom server.');
+  }
   const wsProto = locationLike.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${wsProto}//${locationLike.host}${CLASSROOM_WS_PATH}`;
 }

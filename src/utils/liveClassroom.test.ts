@@ -204,3 +204,8 @@ test('formatStudentHandoutText includes slide title, notes, and Q&A summary', ()
   assert.match(txt, /discriminant b\^2 - 4ac/);
   assert.match(txt, /\[Answered\] Maya: What if the discriminant is negative\?/);
 });
+
+
+test('offline desktop asks for the web classroom', () => {
+  assert.throws(() => buildClassroomWsUrl({protocol: 'ntkcam:', host: 'studio'}), /web edition/);
+});
